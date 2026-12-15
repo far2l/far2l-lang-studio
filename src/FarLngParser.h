@@ -1,0 +1,30 @@
+#pragma once
+
+#include "FarLngData.h"
+#include <string>
+#include <string_view>
+#include <vector>
+#include <optional>
+
+namespace Far2lLng {
+
+class FarLngParser {
+public:
+    static bool LoadFromFile(const std::string& filePath, FarLngFile& outLng, std::string& errorMsg);
+    static bool ParseFromString(std::string_view content, FarLngFile& outLng, std::string& errorMsg);
+
+    static bool SaveToFile(const std::string& filePath, const FarLngFile& lng, std::string& errorMsg);
+    static std::string SerializeToString(const FarLngFile& lng);
+
+    static TranslationValue ParseTranslationLine(std::string_view rawLine);
+    static std::string FormatTranslationLine(const TranslationValue& val);
+
+    static std::string DetectPrefixGroup(std::string_view key);
+    static std::optional<char> ExtractHotkey(std::string_view text);
+
+    static std::string Trim(std::string_view s);
+    static std::string UnescapeQuotes(std::string_view s);
+    static std::string EscapeQuotes(std::string_view s);
+};
+
+} // namespace Far2lLng

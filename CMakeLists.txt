@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.16)
+project(far2l_lng_editor VERSION 1.0.0 LANGUAGES CXX)
+
+# Require C++17
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Enable compiler warnings
+if(MSVC)
+    add_compile_options(/W4 /permissive-)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+# Find wxWidgets (minimum 3.0, recommended 3.2+)
+find_package(wxWidgets REQUIRED COMPONENTS core base adv net)
+include(${wxWidgets_USE_FILE})
+
+# Source files
+set(SOURCES
+    src/TranslationEditorApp.cpp
+    src/MainFrame.cpp
+    src/FarLngParser.cpp
+)
+
+set(HEADERS
+    src/TranslationEditorApp.h
+    src/MainFrame.h
+    src/FarLngParser.h
+    src/FarLngData.h
+)
+
+# Executable
+add_executable(far2l_lng_editor ${SOURCES} ${HEADERS})
+
+target_include_directories(far2l_lng_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+target_link_libraries(far2l_lng_editor PRIVATE ${wxWidgets_LIBRARIES})
+
+# Installation target
+install(TARGETS far2l_lng_editor DESTINATION bin)
