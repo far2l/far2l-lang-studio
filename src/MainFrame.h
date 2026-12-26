@@ -2,6 +2,7 @@
 
 #include "FarLngData.h"
 #include "SpellChecker.h"
+#include "AiTranslator.h"
 #include <wx/wx.h>
 #include <wx/splitter.h>
 #include <wx/treectrl.h>
@@ -24,6 +25,7 @@ struct LangRowControls {
     wxStaticText* labelHotkey = nullptr;
     wxToggleButton* btnUpd = nullptr;
     wxTextCtrl* textCtrl = nullptr;
+    wxButton* btnAi = nullptr;
     wxButton* btnGoogleTranslate = nullptr;
     wxButton* btnCopyEnglish = nullptr;
 };
@@ -81,8 +83,17 @@ private:
     void OnCheckIntegrity(wxCommandEvent& event);
     void OnToggleSpellCheck(wxCommandEvent& event);
     void OnShowSpellDictionaries(wxCommandEvent& event);
+    void OnAiConfig(wxCommandEvent& event);
+    void OnAiTranslateKey(wxCommandEvent& event);
+    void OnAiBatchTranslate(wxCommandEvent& event);
     void OnStatistics(wxCommandEvent& event);
     void OnAbout(wxCommandEvent& event);
+
+    void RunBatchTranslateIndices(
+        const std::vector<size_t>& blockIndices,
+        const std::vector<LanguageDef>& targetLangs,
+        bool onlyIncompleteSlots
+    );
 
     void OnTreeItemSelected(wxTreeEvent& event);
     void OnListItemSelected(wxListEvent& event);
@@ -91,6 +102,7 @@ private:
     void OnTranslationContextMenu(wxContextMenuEvent& event);
     void OnSpellTimer(wxTimerEvent& event);
     void OnToggleUpdClicked(wxCommandEvent& event);
+    void OnAiTranslateRowClicked(wxCommandEvent& event);
     void OnGoogleTranslateClicked(wxCommandEvent& event);
     void OnCopyEnglishClicked(wxCommandEvent& event);
 
@@ -111,6 +123,7 @@ private:
     wxString m_selectedPrefixGroup;
 
     SpellChecker m_spellChecker;
+    AiConfig m_aiConfig;
     bool m_spellCheckEnabled = true;
     bool m_isApplyingStyle = false;
     wxTimer m_spellTimer;
@@ -169,12 +182,16 @@ enum {
     ID_TOGGLE_SPELLCHECK,
     ID_SPELL_DICTIONARIES,
     ID_SPELL_TIMER,
+    ID_AI_CONFIG,
+    ID_AI_TRANSLATE_KEY,
+    ID_AI_BATCH_TRANSLATE,
     ID_STATISTICS,
     ID_ROW_UPD_BASE = wxID_HIGHEST + 100,
     ID_ROW_COPY_BASE = wxID_HIGHEST + 200,
     ID_ROW_TEXT_BASE = wxID_HIGHEST + 300,
     ID_ROW_GT_BASE = wxID_HIGHEST + 400,
     ID_SPELL_SUGGEST_BASE = wxID_HIGHEST + 500,
+    ID_ROW_AI_BASE = wxID_HIGHEST + 600,
 };
 
 } // namespace Far2lLng

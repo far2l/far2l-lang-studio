@@ -9,8 +9,15 @@
 #include <wx/dialog.h>
 #include <wx/checkbox.h>
 #include <wx/choicdlg.h>
-#include <set>
+#include <wx/checklst.h>
+#include <wx/combobox.h>
+#include <wx/progdlg.h>
+#include <wx/spinctrl.h>
+#include <atomic>
 #include <map>
+#include <set>
+#include <thread>
+#include <unordered_map>
 
 namespace Far2lLng {
 
@@ -34,6 +41,9 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_CHECK_INTEGRITY, MainFrame::OnCheckIntegrity)
     EVT_MENU(ID_TOGGLE_SPELLCHECK, MainFrame::OnToggleSpellCheck)
     EVT_MENU(ID_SPELL_DICTIONARIES, MainFrame::OnShowSpellDictionaries)
+    EVT_MENU(ID_AI_CONFIG, MainFrame::OnAiConfig)
+    EVT_MENU(ID_AI_TRANSLATE_KEY, MainFrame::OnAiTranslateKey)
+    EVT_MENU(ID_AI_BATCH_TRANSLATE, MainFrame::OnAiBatchTranslate)
     EVT_MENU(ID_STATISTICS, MainFrame::OnStatistics)
     EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_TREE_SEL_CHANGED(ID_TREE_CTRL, MainFrame::OnTreeItemSelected)
@@ -49,6 +59,7 @@ MainFrame::MainFrame(const wxString& title, const wxPoint& pos, const wxSize& si
     , m_baseTitle(title)
     , m_spellTimer(this, ID_SPELL_TIMER)
 {
+    m_aiConfig = AiConfig::LoadFromWxConfig();
     m_spellCheckEnabled = m_spellChecker.IsAvailable();
     m_defaultTextFg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
     m_defaultTextBg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
@@ -100,6 +111,14 @@ void MainFrame::InitMenuBar() {
     menuNav->Append(ID_JUMP_LINE, "Jump to &Line Number...\tCtrl+G");
     menuBar->Append(menuNav, "&Navigate");
 
+    // Translation / AI
+    auto* menuAi = new wxMenu();
+    menuAi->Append(ID_AI_CONFIG, "Configure &AI Provider & Model...\tCtrl+Shift+P");
+    menuAi->AppendSeparator();
+    menuAi->Append(ID_AI_TRANSLATE_KEY, "Translate Selected &Key (Missing Languages)\tCtrl+T");
+    menuAi->Append(ID_AI_BATCH_TRANSLATE, "&Batch Translate Keys (AI)...\tCtrl+Shift+T");
+    menuBar->Append(menuAi, "Trans&lation / AI");
+
     // Tools
     auto* menuTools = new wxMenu();
     menuTools->Append(ID_CHECK_HOTKEYS, "Check Hotkey &Accelerators (&X)...");
@@ -130,6 +149,9 @@ void MainFrame::InitToolBar() {
     toolBar->AddTool(ID_NEXT_INCOMPLETE, "Next Incomplete", wxArtProvider::GetBitmap(wxART_GO_DOWN, wxART_TOOLBAR));
     toolBar->AddSeparator();
     toolBar->AddTool(ID_BULK_ADD_KEYS, "Add Keys", wxArtProvider::GetBitmap(wxART_NEW, wxART_TOOLBAR), "Bulk add keys from Key:/TSV/CSV text");
+    toolBar->AddSeparator();
+    toolBar->AddTool(ID_AI_TRANSLATE_KEY, "AI Key", wxArtProvider::GetBitmap(wxART_FIND_AND_REPLACE, wxART_TOOLBAR), "AI-translate missing languages for selected key");
+    toolBar->AddTool(ID_AI_BATCH_TRANSLATE, "AI Batch", wxArtProvider::GetBitmap(wxART_LIST_VIEW, wxART_TOOLBAR), "Batch AI-translate multiple keys");
     toolBar->Realize();
 }
 
@@ -266,11 +288,14 @@ void MainFrame::InitControls() {
             wxSize(-1, 36),
             wxTE_MULTILINE | wxTE_RICH2 | wxTE_PROCESS_ENTER | wxTE_BESTWRAP
         );
+        m_langRows[i].btnAi = new wxButton(rowPanel, ID_ROW_AI_BASE + static_cast<int>(i), "AI", wxDefaultPosition, wxSize(42, -1));
+        m_langRows[i].btnAi->SetToolTip("Translate this language from key name + English text using configured AI API");
         m_langRows[i].btnGoogleTranslate = new wxButton(rowPanel, ID_ROW_GT_BASE + static_cast<int>(i), "Google", wxDefaultPosition, wxSize(65, -1));
         m_langRows[i].btnGoogleTranslate->SetToolTip("Open translate.google.com to translate English text");
         m_langRows[i].btnCopyEnglish = new wxButton(rowPanel, ID_ROW_COPY_BASE + static_cast<int>(i), "Copy EN", wxDefaultPosition, wxSize(70, -1));
 
         editRow->Add(m_langRows[i].textCtrl, 1, wxEXPAND | wxRIGHT, 4);
+        editRow->Add(m_langRows[i].btnAi, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
         editRow->Add(m_langRows[i].btnGoogleTranslate, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
         editRow->Add(m_langRows[i].btnCopyEnglish, 0, wxALIGN_CENTER_VERTICAL);
         rowSizer->Add(editRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
@@ -283,6 +308,7 @@ void MainFrame::InitControls() {
         m_langRows[i].textCtrl->Bind(wxEVT_TEXT, &MainFrame::OnTranslationTextChange, this);
         m_langRows[i].textCtrl->Bind(wxEVT_TEXT_ENTER, &MainFrame::OnTranslationTextEnter, this);
         m_langRows[i].textCtrl->Bind(wxEVT_CONTEXT_MENU, &MainFrame::OnTranslationContextMenu, this);
+        m_langRows[i].btnAi->Bind(wxEVT_BUTTON, &MainFrame::OnAiTranslateRowClicked, this);
         m_langRows[i].btnGoogleTranslate->Bind(wxEVT_BUTTON, &MainFrame::OnGoogleTranslateClicked, this);
         m_langRows[i].btnCopyEnglish->Bind(wxEVT_BUTTON, &MainFrame::OnCopyEnglishClicked, this);
     }
@@ -332,9 +358,13 @@ bool MainFrame::LoadFile(const std::string& path) {
         }
 
         const bool isEnglish = (i == engIdx);
+        m_langRows[i].btnAi->Enable(!isEnglish);
         m_langRows[i].btnGoogleTranslate->Enable(!isEnglish);
         m_langRows[i].btnCopyEnglish->Enable(!isEnglish);
         if (!isEnglish) {
+            m_langRows[i].btnAi->SetToolTip(
+                wxString::FromUTF8("AI-translate to " + lang.name + " using key name + English source")
+            );
             m_langRows[i].btnGoogleTranslate->SetToolTip(
                 wxString::FromUTF8("Open translate.google.com (English -> " + lang.name + ")")
             );
@@ -685,9 +715,11 @@ void MainFrame::OnBulkAddKeys(wxCommandEvent& /*event*/) {
     auto* lblPreview = new wxStaticText(&dlg, wxID_ANY, "0 ready, 0 skipped");
     auto* previewRow = new wxBoxSizer(wxHORIZONTAL);
     auto* btnPreview = new wxButton(&dlg, wxID_ANY, "Validate / Preview");
+    auto* chkAutoAi = new wxCheckBox(&dlg, wxID_ANY, "Auto-translate with AI");
     auto* btnGoogleBatch = new wxButton(&dlg, wxID_ANY, "Open Base Texts in Google Translate...");
     previewRow->Add(btnPreview, 0, wxRIGHT, 8);
     previewRow->Add(lblPreview, 1, wxALIGN_CENTER_VERTICAL);
+    previewRow->Add(chkAutoAi, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
     previewRow->Add(btnGoogleBatch, 0);
     topSizer->Add(previewRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
@@ -818,6 +850,20 @@ void MainFrame::OnBulkAddKeys(wxCommandEvent& /*event*/) {
     DisplaySelectedKey(firstNewIdx);
     SetStatusText(wxString::Format("%zu Keys loaded", m_lngFile.blocks.size()), 1);
     SetStatusText(wxString::Format("Added %zu new key(s)", newBlocks.size()), 0);
+
+    if (chkAutoAi->GetValue()) {
+        std::vector<size_t> addedIndices;
+        for (size_t i = 0; i < newBlocks.size(); ++i) {
+            addedIndices.push_back(firstNewIdx + i);
+        }
+        std::vector<LanguageDef> targetLangs;
+        for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+            if (i != baseIdx) targetLangs.push_back(m_lngFile.languages[i]);
+        }
+        if (!targetLangs.empty()) {
+            RunBatchTranslateIndices(addedIndices, targetLangs, true);
+        }
+    }
 }
 
 void MainFrame::OnNextIncomplete(wxCommandEvent& /*event*/) {
@@ -1236,11 +1282,637 @@ void MainFrame::OnStatistics(wxCommandEvent& /*event*/) {
     wxMessageBox(msg, "File Statistics", wxICON_INFORMATION | wxOK, this);
 }
 
+void MainFrame::OnAiConfig(wxCommandEvent& /*event*/) {
+    wxDialog dlg(this, wxID_ANY, "AI Translation API Settings",
+                 wxDefaultPosition, wxSize(560, 440),
+                 wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* topSizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* statusLbl = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8("HTTP Backend: " + AiTranslator::BackendStatus()));
+    statusLbl->SetForegroundColour(AiTranslator::IsHttpAvailable()
+        ? wxColour(22, 130, 70)
+        : wxColour(185, 28, 28));
+    topSizer->Add(statusLbl, 0, wxALL, 10);
+
+    auto* grid = new wxFlexGridSizer(2, 8, 10);
+    grid->AddGrowableCol(1, 1);
+
+    // Provider protocol
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "Provider Protocol:"), 0, wxALIGN_CENTER_VERTICAL);
+    wxArrayString providerChoices;
+    providerChoices.Add("OpenAI-Compatible (OpenAI / OpenRouter / Ollama / vLLM)");
+    providerChoices.Add("Google Gemini REST API");
+    auto* choiceProvider = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, providerChoices);
+    choiceProvider->SetSelection(static_cast<int>(m_aiConfig.provider));
+    grid->Add(choiceProvider, 1, wxEXPAND);
+
+    // Base URL
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "API Base URL:"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* txtUrl = new wxTextCtrl(&dlg, wxID_ANY, wxString::FromUTF8(m_aiConfig.baseUrl));
+    grid->Add(txtUrl, 1, wxEXPAND);
+
+    // API Key (masked + toggle show)
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "API Key:"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* keyRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* txtKeyHidden = new wxTextCtrl(&dlg, wxID_ANY, wxString::FromUTF8(m_aiConfig.apiKey),
+                                        wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD);
+    auto* txtKeyShown = new wxTextCtrl(&dlg, wxID_ANY, wxString::FromUTF8(m_aiConfig.apiKey));
+    txtKeyShown->Hide();
+    auto* chkShowKey = new wxCheckBox(&dlg, wxID_ANY, "Show");
+    keyRow->Add(txtKeyHidden, 1, wxEXPAND | wxRIGHT, 6);
+    keyRow->Add(txtKeyShown, 1, wxEXPAND | wxRIGHT, 6);
+    keyRow->Add(chkShowKey, 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(keyRow, 1, wxEXPAND);
+
+    // Remember API key option
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, ""), 0);
+    auto* chkRememberKey = new wxCheckBox(&dlg, wxID_ANY,
+        "Remember API key in local config (otherwise session-only / env var)");
+    chkRememberKey->SetValue(m_aiConfig.rememberApiKey);
+    grid->Add(chkRememberKey, 1, wxEXPAND);
+
+    // Model dropdown + live Fetch button
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "Model:"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* modelRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* cmbModel = new wxComboBox(&dlg, wxID_ANY, wxString::FromUTF8(m_aiConfig.model),
+                                    wxDefaultPosition, wxDefaultSize, wxArrayString(), wxCB_DROPDOWN);
+    auto populatePresets = [&](AiProviderType p) {
+        const wxString currentVal = cmbModel->GetValue();
+        cmbModel->Clear();
+        for (const auto& m : AiConfig::PresetModels(p)) {
+            cmbModel->Append(wxString::FromUTF8(m));
+        }
+        if (!currentVal.IsEmpty()) cmbModel->SetValue(currentVal);
+    };
+    populatePresets(m_aiConfig.provider);
+    auto* btnFetchModels = new wxButton(&dlg, wxID_ANY, "Fetch Models");
+    modelRow->Add(cmbModel, 1, wxEXPAND | wxRIGHT, 6);
+    modelRow->Add(btnFetchModels, 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(modelRow, 1, wxEXPAND);
+
+    // Timeout & batch size
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "Timeout (sec):"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* spinTimeout = new wxSpinCtrl(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(90, -1),
+                                       wxSP_ARROW_KEYS, 5, 300, m_aiConfig.timeoutSeconds);
+    grid->Add(spinTimeout, 0);
+
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "Batch Size (keys):"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* spinBatch = new wxSpinCtrl(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(90, -1),
+                                     wxSP_ARROW_KEYS, 1, 30, m_aiConfig.batchSize);
+    grid->Add(spinBatch, 0);
+
+    topSizer->Add(grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    auto* lblHint = new wxStaticText(&dlg, wxID_ANY,
+        "Tip: Leave API Key empty to fall back to OPENAI_API_KEY / GEMINI_API_KEY environment variables.");
+    lblHint->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    topSizer->Add(lblHint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    auto* testRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnTest = new wxButton(&dlg, wxID_ANY, "Test Connection");
+    auto* lblTestStatus = new wxStaticText(&dlg, wxID_ANY, "");
+    testRow->Add(btnTest, 0, wxRIGHT, 8);
+    testRow->Add(lblTestStatus, 1, wxALIGN_CENTER_VERTICAL);
+    topSizer->Add(testRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    topSizer->AddStretchSpacer();
+    topSizer->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 10);
+
+    // Helper to read current dialog values into an AiConfig snapshot
+    auto readDraft = [&]() -> AiConfig {
+        AiConfig draft;
+        draft.provider = (choiceProvider->GetSelection() == 1)
+            ? AiProviderType::GeminiRest
+            : AiProviderType::OpenAiCompatible;
+        auto urlBuf = txtUrl->GetValue().ToUTF8();
+        draft.baseUrl.assign(urlBuf.data() ? urlBuf.data() : "", urlBuf.length());
+        wxTextCtrl* activeKey = chkShowKey->GetValue() ? txtKeyShown : txtKeyHidden;
+        auto keyBuf = activeKey->GetValue().ToUTF8();
+        draft.apiKey.assign(keyBuf.data() ? keyBuf.data() : "", keyBuf.length());
+        auto modBuf = cmbModel->GetValue().ToUTF8();
+        draft.model.assign(modBuf.data() ? modBuf.data() : "", modBuf.length());
+        draft.timeoutSeconds = spinTimeout->GetValue();
+        draft.batchSize = spinBatch->GetValue();
+        draft.rememberApiKey = chkRememberKey->GetValue();
+        return draft;
+    };
+
+    chkShowKey->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+        if (chkShowKey->GetValue()) {
+            txtKeyShown->ChangeValue(txtKeyHidden->GetValue());
+            txtKeyHidden->Hide();
+            txtKeyShown->Show();
+        } else {
+            txtKeyHidden->ChangeValue(txtKeyShown->GetValue());
+            txtKeyShown->Hide();
+            txtKeyHidden->Show();
+        }
+        dlg.Layout();
+    });
+
+    choiceProvider->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) {
+        auto nextProv = (choiceProvider->GetSelection() == 1)
+            ? AiProviderType::GeminiRest
+            : AiProviderType::OpenAiCompatible;
+        auto prevProv = (nextProv == AiProviderType::GeminiRest)
+            ? AiProviderType::OpenAiCompatible
+            : AiProviderType::GeminiRest;
+        if (txtUrl->GetValue().IsEmpty() ||
+            txtUrl->GetValue() == wxString::FromUTF8(AiConfig::DefaultBaseUrl(prevProv))) {
+            txtUrl->ChangeValue(wxString::FromUTF8(AiConfig::DefaultBaseUrl(nextProv)));
+        }
+        if (cmbModel->GetValue().IsEmpty() ||
+            cmbModel->GetValue() == wxString::FromUTF8(AiConfig::DefaultModel(prevProv))) {
+            cmbModel->SetValue(wxString::FromUTF8(AiConfig::DefaultModel(nextProv)));
+        }
+        populatePresets(nextProv);
+    });
+
+    auto fetchModelsAction = [&](bool updateCombo) {
+        AiConfig draft = readDraft();
+        std::vector<std::string> models;
+        std::string err;
+        bool ok = false;
+        std::atomic<bool> done{false};
+        std::thread worker([&]() {
+            ok = AiTranslator::ListModels(draft, models, err);
+            done.store(true);
+        });
+        wxProgressDialog prog("AI Provider", "Querying available models...", 100, &dlg,
+                              wxPD_APP_MODAL | wxPD_AUTO_HIDE);
+        while (!done.load()) {
+            prog.Pulse();
+            wxMilliSleep(30);
+        }
+        worker.join();
+
+        if (!ok) {
+            lblTestStatus->SetLabel("Error: " + wxString::FromUTF8(err));
+            lblTestStatus->SetForegroundColour(wxColour(185, 28, 28));
+            wxMessageBox(wxString::FromUTF8(err), "AI Connection Error", wxICON_ERROR | wxOK, &dlg);
+            return;
+        }
+
+        lblTestStatus->SetLabel(wxString::Format("Connected! Found %zu models.", models.size()));
+        lblTestStatus->SetForegroundColour(wxColour(22, 130, 70));
+
+        if (updateCombo) {
+            const wxString prevModel = cmbModel->GetValue();
+            cmbModel->Clear();
+            for (const auto& m : models) {
+                cmbModel->Append(wxString::FromUTF8(m));
+            }
+            if (!prevModel.IsEmpty()) {
+                cmbModel->SetValue(prevModel);
+            } else if (!models.empty()) {
+                cmbModel->SetValue(wxString::FromUTF8(models[0]));
+            }
+        }
+    };
+
+    btnFetchModels->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { fetchModelsAction(true); });
+    btnTest->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { fetchModelsAction(false); });
+
+    dlg.SetSizer(topSizer);
+    dlg.CentreOnParent();
+
+    if (dlg.ShowModal() == wxID_OK) {
+        m_aiConfig = readDraft();
+        m_aiConfig.SaveToWxConfig();
+        SetStatusText(wxString::FromUTF8("AI configured: " + m_aiConfig.model), 0);
+    }
+}
+
+void MainFrame::OnAiTranslateRowClicked(wxCommandEvent& event) {
+    if (m_selectedBlockIndex < 0 || static_cast<size_t>(m_selectedBlockIndex) >= m_lngFile.blocks.size()) {
+        return;
+    }
+    int row = event.GetId() - ID_ROW_AI_BASE;
+    if (row < 0 || static_cast<size_t>(row) >= m_lngFile.languages.size()) {
+        return;
+    }
+
+    SaveCurrentKeyValues();
+    auto& block = m_lngFile.blocks[m_selectedBlockIndex];
+    const size_t engIdx = FindEnglishLanguageIndex();
+    const std::string engText = (engIdx < block.translations.size()) ? block.translations[engIdx].text : "";
+    const std::string rusText = (!block.translations.empty() && !block.translations[0].isUpd && engIdx != 0)
+        ? block.translations[0].text : "";
+
+    if (engText.empty() && rusText.empty()) {
+        wxMessageBox("English source text is empty for this key.", "AI Translate", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    const LanguageDef targetLang = m_lngFile.languages[row];
+    std::unordered_map<int, std::string> translated;
+    std::string err;
+    bool ok = false;
+    std::atomic<bool> done{false};
+
+    std::thread worker([&]() {
+        ok = AiTranslator::TranslateKey(
+            m_aiConfig,
+            block.key,
+            engText,
+            rusText,
+            {targetLang},
+            translated,
+            err
+        );
+        done.store(true);
+    });
+
+    wxProgressDialog prog(
+        "AI Translation",
+        wxString::FromUTF8("Translating " + block.key + " -> " + targetLang.name + "..."),
+        100, this, wxPD_APP_MODAL | wxPD_AUTO_HIDE
+    );
+    while (!done.load()) {
+        prog.Pulse();
+        wxMilliSleep(30);
+    }
+    worker.join();
+
+    if (!ok) {
+        wxMessageBox(wxString::FromUTF8(err), "AI Translation Failed", wxICON_ERROR | wxOK, this);
+        return;
+    }
+
+    auto it = translated.find(targetLang.id);
+    if (it != translated.end() && static_cast<size_t>(row) < block.translations.size()) {
+        m_undoStack.push_back(m_lngFile);
+        m_redoStack.clear();
+        auto& tv = block.translations[row];
+        tv.text = it->second;
+        tv.isUpd = false;
+        tv.isEmpty = tv.text.empty();
+        tv.hotkey = FarLngParser::ExtractHotkey(tv.text);
+        tv.rawLine = FarLngParser::FormatTranslationLine(tv);
+        SetModified(true);
+        DisplaySelectedKey(static_cast<size_t>(m_selectedBlockIndex));
+        UpdateKeyList();
+        SetStatusText(wxString::FromUTF8("AI translated " + block.key + " (" + targetLang.name + ")"), 0);
+    }
+}
+
+void MainFrame::OnAiTranslateKey(wxCommandEvent& /*event*/) {
+    if (m_selectedBlockIndex < 0 || static_cast<size_t>(m_selectedBlockIndex) >= m_lngFile.blocks.size()) {
+        wxMessageBox("Select a key first.", "AI Translate", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    SaveCurrentKeyValues();
+    auto& block = m_lngFile.blocks[m_selectedBlockIndex];
+    const size_t engIdx = FindEnglishLanguageIndex();
+    const std::string engText = (engIdx < block.translations.size()) ? block.translations[engIdx].text : "";
+    const std::string rusText = (!block.translations.empty() && !block.translations[0].isUpd && engIdx != 0)
+        ? block.translations[0].text : "";
+
+    if (engText.empty() && rusText.empty()) {
+        wxMessageBox("English source text is empty for this key.", "AI Translate", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    std::vector<LanguageDef> targetLangs;
+    for (size_t i = 0; i < m_lngFile.languages.size() && i < block.translations.size(); ++i) {
+        if (i == engIdx) continue;
+        const auto& tv = block.translations[i];
+        if (tv.isUpd || tv.isEmpty || tv.text == engText) {
+            targetLangs.push_back(m_lngFile.languages[i]);
+        }
+    }
+
+    if (targetLangs.empty()) {
+        int answer = wxMessageBox(
+            "All non-English translations for this key look complete.\nRe-translate all non-English languages anyway?",
+            "AI Translate", wxYES_NO | wxICON_QUESTION, this);
+        if (answer != wxYES) return;
+        for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+            if (i != engIdx) targetLangs.push_back(m_lngFile.languages[i]);
+        }
+    }
+
+    std::unordered_map<int, std::string> translated;
+    std::string err;
+    bool ok = false;
+    std::atomic<bool> done{false};
+
+    std::thread worker([&]() {
+        ok = AiTranslator::TranslateKey(
+            m_aiConfig,
+            block.key,
+            engText,
+            rusText,
+            targetLangs,
+            translated,
+            err
+        );
+        done.store(true);
+    });
+
+    wxProgressDialog prog(
+        "AI Translation",
+        wxString::Format("Translating key '%s' into %zu language(s)...", wxString::FromUTF8(block.key), targetLangs.size()),
+        100, this, wxPD_APP_MODAL | wxPD_AUTO_HIDE
+    );
+    while (!done.load()) {
+        prog.Pulse();
+        wxMilliSleep(30);
+    }
+    worker.join();
+
+    if (!ok) {
+        wxMessageBox(wxString::FromUTF8(err), "AI Translation Failed", wxICON_ERROR | wxOK, this);
+        return;
+    }
+
+    m_undoStack.push_back(m_lngFile);
+    m_redoStack.clear();
+
+    size_t applied = 0;
+    for (size_t i = 0; i < m_lngFile.languages.size() && i < block.translations.size(); ++i) {
+        auto it = translated.find(m_lngFile.languages[i].id);
+        if (it != translated.end()) {
+            auto& tv = block.translations[i];
+            tv.text = it->second;
+            tv.isUpd = false;
+            tv.isEmpty = tv.text.empty();
+            tv.hotkey = FarLngParser::ExtractHotkey(tv.text);
+            tv.rawLine = FarLngParser::FormatTranslationLine(tv);
+            ++applied;
+        }
+    }
+
+    if (applied > 0) {
+        SetModified(true);
+        DisplaySelectedKey(static_cast<size_t>(m_selectedBlockIndex));
+        UpdateKeyList();
+        SetStatusText(wxString::Format("AI translated %zu language(s) for %s", applied, wxString::FromUTF8(block.key)), 0);
+    }
+}
+
+void MainFrame::RunBatchTranslateIndices(
+    const std::vector<size_t>& blockIndices,
+    const std::vector<LanguageDef>& targetLangs,
+    bool onlyIncompleteSlots
+) {
+    if (blockIndices.empty() || targetLangs.empty()) return;
+
+    const size_t engIdx = FindEnglishLanguageIndex();
+
+    // Build per-key translation jobs
+    struct Job {
+        size_t blockIdx = 0;
+        AiBatchItemInput input;
+    };
+    std::vector<Job> jobs;
+    std::unordered_map<std::string, size_t> keyToBlockIdx;
+
+    for (size_t bIdx : blockIndices) {
+        if (bIdx >= m_lngFile.blocks.size()) continue;
+        const auto& b = m_lngFile.blocks[bIdx];
+        const std::string engText = (engIdx < b.translations.size()) ? b.translations[engIdx].text : "";
+        const std::string rusText = (!b.translations.empty() && !b.translations[0].isUpd && engIdx != 0)
+            ? b.translations[0].text : "";
+        if (engText.empty() && rusText.empty()) continue;
+
+        std::vector<LanguageDef> neededLangs;
+        for (const auto& lang : targetLangs) {
+            // Locate translation slot matching lang.id
+            size_t slot = m_lngFile.languages.size();
+            for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+                if (m_lngFile.languages[i].id == lang.id) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot >= b.translations.size()) continue;
+            if (onlyIncompleteSlots) {
+                const auto& tv = b.translations[slot];
+                if (!tv.isUpd && !tv.isEmpty && tv.text != engText) {
+                    continue;
+                }
+            }
+            neededLangs.push_back(lang);
+        }
+
+        if (neededLangs.empty()) continue;
+        Job job;
+        job.blockIdx = bIdx;
+        job.input.key = b.key;
+        job.input.englishText = engText;
+        job.input.russianText = rusText;
+        job.input.targetLanguages = std::move(neededLangs);
+        keyToBlockIdx[b.key] = bIdx;
+        jobs.push_back(std::move(job));
+    }
+
+    if (jobs.empty()) {
+        wxMessageBox("No eligible keys need translation with the selected options.",
+                     "Batch AI Translation", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    const size_t chunkSize = static_cast<size_t>(std::max(1, m_aiConfig.batchSize));
+    const size_t totalKeys = jobs.size();
+
+    wxProgressDialog prog(
+        "Batch AI Translation",
+        wxString::Format("Preparing %zu key(s) using %s...", totalKeys, wxString::FromUTF8(m_aiConfig.model)),
+        static_cast<int>(totalKeys),
+        this,
+        wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_ELAPSED_TIME | wxPD_AUTO_HIDE
+    );
+
+    m_undoStack.push_back(m_lngFile);
+    m_redoStack.clear();
+
+    size_t processedKeys = 0;
+    size_t updatedKeys = 0;
+    size_t updatedSlots = 0;
+    bool cancelled = false;
+    std::string lastError;
+
+    for (size_t offset = 0; offset < jobs.size() && !cancelled; offset += chunkSize) {
+        const size_t end = std::min(offset + chunkSize, jobs.size());
+        std::vector<AiBatchItemInput> batchInput;
+        batchInput.reserve(end - offset);
+        for (size_t i = offset; i < end; ++i) {
+            batchInput.push_back(jobs[i].input);
+        }
+
+        std::vector<AiBatchItemResult> batchResults;
+        std::string chunkErr;
+        bool ok = false;
+        std::atomic<bool> done{false};
+
+        std::thread worker([&]() {
+            ok = AiTranslator::TranslateBatch(m_aiConfig, batchInput, batchResults, chunkErr);
+            done.store(true);
+        });
+
+        const wxString msg = wxString::Format(
+            "Translating keys %zu-%zu of %zu (%s)...",
+            offset + 1, end, totalKeys, wxString::FromUTF8(m_aiConfig.model)
+        );
+        while (!done.load()) {
+            if (!prog.Update(static_cast<int>(processedKeys), msg)) {
+                cancelled = true;
+            }
+            wxMilliSleep(30);
+        }
+        worker.join();
+
+        if (!ok) {
+            lastError = chunkErr;
+            break;
+        }
+
+        for (const auto& res : batchResults) {
+            auto keyIt = keyToBlockIdx.find(res.key);
+            if (keyIt == keyToBlockIdx.end()) continue;
+            auto& block = m_lngFile.blocks[keyIt->second];
+            bool keyTouched = false;
+            for (size_t i = 0; i < m_lngFile.languages.size() && i < block.translations.size(); ++i) {
+                auto tIt = res.translations.find(m_lngFile.languages[i].id);
+                if (tIt == res.translations.end()) continue;
+                auto& tv = block.translations[i];
+                tv.text = tIt->second;
+                tv.isUpd = false;
+                tv.isEmpty = tv.text.empty();
+                tv.hotkey = FarLngParser::ExtractHotkey(tv.text);
+                tv.rawLine = FarLngParser::FormatTranslationLine(tv);
+                ++updatedSlots;
+                keyTouched = true;
+            }
+            if (keyTouched) ++updatedKeys;
+        }
+
+        processedKeys = end;
+        prog.Update(static_cast<int>(processedKeys));
+    }
+
+    if (updatedSlots > 0) {
+        SetModified(true);
+        UpdateKeyList();
+        if (m_selectedBlockIndex >= 0) {
+            DisplaySelectedKey(static_cast<size_t>(m_selectedBlockIndex));
+        }
+    }
+
+    wxString summary = wxString::Format(
+        "Batch AI Translation %s.\n\n"
+        "Keys updated: %zu / %zu\n"
+        "Translation strings filled: %zu",
+        cancelled ? "cancelled" : (lastError.empty() ? "completed" : "stopped on error"),
+        updatedKeys, totalKeys, updatedSlots
+    );
+    if (!lastError.empty()) {
+        summary += "\n\nError:\n" + wxString::FromUTF8(lastError);
+    }
+
+    wxMessageBox(summary, "Batch AI Translation",
+                 lastError.empty() ? (wxICON_INFORMATION | wxOK) : (wxICON_WARNING | wxOK),
+                 this);
+    SetStatusText(wxString::Format("AI batch: %zu keys / %zu strings updated", updatedKeys, updatedSlots), 0);
+}
+
+void MainFrame::OnAiBatchTranslate(wxCommandEvent& /*event*/) {
+    if (m_lngFile.blocks.empty() || m_lngFile.languages.empty()) {
+        wxMessageBox("Load a Far2l .lng/lang.inc file first.", "Batch AI Translation", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    SaveCurrentKeyValues();
+
+    wxDialog dlg(this, wxID_ANY, "Batch AI Translation",
+                 wxDefaultPosition, wxSize(460, 420),
+                 wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* topSizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* infoLbl = new wxStaticText(&dlg, wxID_ANY,
+        wxString::FromUTF8("Model: " + m_aiConfig.model +
+                           "  |  Batch size: " + std::to_string(m_aiConfig.batchSize) + " keys/request"));
+    topSizer->Add(infoLbl, 0, wxALL, 10);
+
+    topSizer->Add(new wxStaticText(&dlg, wxID_ANY, "Keys to translate:"), 0, wxLEFT | wxRIGHT, 10);
+    wxArrayString scopeChoices;
+    scopeChoices.Add("All incomplete keys (upd: or empty)");
+    scopeChoices.Add("Only keys with upd: tags");
+    scopeChoices.Add(wxString::Format("Currently filtered keys (%zu)", m_filteredIndices.size()));
+    auto* choiceScope = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, scopeChoices);
+    choiceScope->SetSelection(0);
+    topSizer->Add(choiceScope, 0, wxEXPAND | wxALL, 10);
+
+    topSizer->Add(new wxStaticText(&dlg, wxID_ANY, "Target languages:"), 0, wxLEFT | wxRIGHT, 10);
+    wxArrayString langLabels;
+    const size_t engIdx = FindEnglishLanguageIndex();
+    for (const auto& l : m_lngFile.languages) {
+        langLabels.Add(wxString::FromUTF8("#" + std::to_string(l.id) + " " + l.name + " (" + l.code + ")"));
+    }
+    auto* chkLangs = new wxCheckListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(-1, 160), langLabels);
+    for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+        chkLangs->Check(static_cast<unsigned int>(i), i != engIdx);
+    }
+    topSizer->Add(chkLangs, 1, wxEXPAND | wxALL, 10);
+
+    auto* chkOnlyIncomplete = new wxCheckBox(&dlg, wxID_ANY, "Only overwrite incomplete (upd: or empty) slots");
+    chkOnlyIncomplete->SetValue(true);
+    topSizer->Add(chkOnlyIncomplete, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnConfigure = new wxButton(&dlg, wxID_ANY, "AI Settings...");
+    btnRow->Add(btnConfigure, 0, wxALIGN_CENTER_VERTICAL);
+    btnRow->AddStretchSpacer();
+    btnRow->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0);
+    topSizer->Add(btnRow, 0, wxEXPAND | wxALL, 10);
+
+    btnConfigure->Bind(wxEVT_BUTTON, [&](wxCommandEvent& e) {
+        OnAiConfig(e);
+        infoLbl->SetLabel(wxString::FromUTF8(
+            "Model: " + m_aiConfig.model +
+            "  |  Batch size: " + std::to_string(m_aiConfig.batchSize) + " keys/request"));
+    });
+
+    dlg.SetSizer(topSizer);
+    dlg.CentreOnParent();
+
+    if (dlg.ShowModal() != wxID_OK) {
+        return;
+    }
+
+    std::vector<size_t> indices;
+    const int scope = choiceScope->GetSelection();
+    if (scope == 0) {
+        for (size_t i = 0; i < m_lngFile.blocks.size(); ++i) {
+            if (m_lngFile.blocks[i].hasIncomplete()) indices.push_back(i);
+        }
+    } else if (scope == 1) {
+        for (size_t i = 0; i < m_lngFile.blocks.size(); ++i) {
+            if (m_lngFile.blocks[i].updCount() > 0) indices.push_back(i);
+        }
+    } else {
+        indices = m_filteredIndices;
+    }
+
+    std::vector<LanguageDef> targetLangs;
+    for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+        if (chkLangs->IsChecked(static_cast<unsigned int>(i))) {
+            targetLangs.push_back(m_lngFile.languages[i]);
+        }
+    }
+
+    RunBatchTranslateIndices(indices, targetLangs, chkOnlyIncomplete->GetValue());
+}
+
 void MainFrame::OnAbout(wxCommandEvent& /*event*/) {
     wxMessageBox(
         "Far2l Translation Studio (C++17 & wxWidgets)\n\n"
         "A native desktop editor for Far2l's fixed-sequence language files (lang.inc, .lng).\n"
-        "Features RegEdit-style prefix tree collation, instant search, hotkey accelerator verification, and sequential integrity checking.",
+        "Features RegEdit-style prefix tree collation, instant search, Enchant spell checking, "
+        "Google Translate links, OpenAI/Gemini AI translation API, bulk key import, and integrity checks.",
         "About", wxICON_INFORMATION | wxOK, this);
 }
 

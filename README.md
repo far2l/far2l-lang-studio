@@ -9,6 +9,7 @@ A native Linux desktop localization editor designed for Far2l's fixed-sequence l
 - **Hotkey Accelerator Verification**: Detects missing or conflicting `&X` accelerator keys across dialog elements.
 - **Integrity Validation**: Verifies that every block has exactly sequential translations matching the header's `#id:N` definitions.
 - **Google Translate Option**: Per-row `Google` button launches `translate.google.com` with cleaned English source text (stripping `&` hotkey markers).
+- **AI Translation API (OpenAI-Compatible & Gemini REST)**: Optional HTTPS client via `libcurl` with a built-in **AI Settings** dialog (provider protocol, base URL, API key, live model fetching, timeout, and batch size). Translate the selected key (single language or all missing languages, sending both the key name and English source), batch-translate sets of keys at once with a responsive progress dialog, or auto-translate newly pasted keys in **Bulk Add Keys**.
 - **Local Spell Checking (Enchant)**: Optional live spell checking via `libenchant-2` (supports Hunspell, Aspell, Nuspell backends). Automatically activates installed system dictionaries per language row, highlights typos with red wavy/special underline (wxWidgets 3.1.3+) or red underline/tint (wxWidgets 3.0), and provides right-click spelling suggestions.
 
 ## Prerequisites
@@ -16,7 +17,7 @@ A native Linux desktop localization editor designed for Far2l's fixed-sequence l
 ### Ubuntu / Debian / Linux Mint:
 ```bash
 sudo apt update
-sudo apt install build-essential cmake libwxgtk3.2-dev libenchant-2-dev \
+sudo apt install build-essential cmake libwxgtk3.2-dev libcurl4-openssl-dev libenchant-2-dev \
   hunspell-en-us hunspell-ru hunspell-cs hunspell-de-de hunspell-hu \
   hunspell-pl hunspell-es hunspell-uk hunspell-be
 # or on older releases: libwxgtk3.0-gtk3-dev
@@ -24,17 +25,17 @@ sudo apt install build-essential cmake libwxgtk3.2-dev libenchant-2-dev \
 
 ### Arch Linux / Manjaro:
 ```bash
-sudo pacman -S base-devel cmake wxwidgets-gtk3 enchant hunspell
+sudo pacman -S base-devel cmake wxwidgets-gtk3 curl enchant hunspell
 ```
 
 ### Fedora / RHEL:
 ```bash
-sudo dnf install gcc-c++ cmake wxGTK3-devel enchant2-devel hunspell
+sudo dnf install gcc-c++ cmake wxGTK3-devel libcurl-devel enchant2-devel hunspell
 ```
 
 ### macOS (Homebrew):
 ```bash
-brew install cmake wxwidgets enchant
+brew install cmake wxwidgets curl enchant
 ```
 
 ## Building
