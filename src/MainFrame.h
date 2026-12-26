@@ -34,6 +34,8 @@ public:
 
     bool LoadFile(const std::string& path);
     bool SaveFile(const std::string& path);
+    bool SaveFileInteractive();
+    bool PromptSaveIfModified(const wxString& actionVerb);
 
 private:
     void InitMenuBar();
@@ -59,6 +61,11 @@ private:
     void OnRedo(wxCommandEvent& event);
     void OnMarkKeyVerified(wxCommandEvent& event);
     void OnMarkKeyNeedsUpdate(wxCommandEvent& event);
+    void OnBulkAddKeys(wxCommandEvent& event);
+    void OnClose(wxCloseEvent& event);
+
+    void SetModified(bool modified);
+    void UpdateWindowTitle();
 
     void OnNextIncomplete(wxCommandEvent& event);
     void OnPrevIncomplete(wxCommandEvent& event);
@@ -92,6 +99,7 @@ private:
     std::vector<FarLngFile> m_undoStack;
     std::vector<FarLngFile> m_redoStack;
     bool m_isModified = false;
+    wxString m_baseTitle;
 
     std::vector<size_t> m_filteredIndices; // indices into m_lngFile.blocks
     int m_selectedBlockIndex = -1;
@@ -145,6 +153,7 @@ enum {
     ID_REDO,
     ID_MARK_VERIFIED,
     ID_MARK_NEEDS_UPDATE,
+    ID_BULK_ADD_KEYS,
     ID_NEXT_INCOMPLETE,
     ID_PREV_INCOMPLETE,
     ID_JUMP_KEY,

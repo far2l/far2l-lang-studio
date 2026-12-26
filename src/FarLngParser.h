@@ -33,6 +33,27 @@ public:
     static std::string Trim(std::string_view s);
     static std::string UnescapeQuotes(std::string_view s);
     static std::string EscapeQuotes(std::string_view s);
+
+    enum class BulkDelimiterMode {
+        Auto,
+        Colon,
+        Tab,
+        Csv
+    };
+
+    struct BulkKeyEntry {
+        size_t lineNumber = 0;
+        std::string key;
+        std::string baseText;
+        bool valid = false;
+        std::string skipReason;
+    };
+
+    static std::vector<BulkKeyEntry> ParseBulkKeys(
+        std::string_view input,
+        BulkDelimiterMode mode,
+        const std::vector<KeyBlock>& existingBlocks
+    );
 };
 
 } // namespace Far2lLng

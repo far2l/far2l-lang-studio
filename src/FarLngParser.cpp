@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
+#include <unordered_set>
 
 namespace Far2lLng {
 
@@ -392,6 +393,174 @@ bool FarLngParser::SaveToFile(const std::string& filePath, const FarLngFile& lng
     std::string serialized = SerializeToString(lng);
     file.write(serialized.data(), serialized.size());
     return true;
+}
+
+namespace {
+
+bool SplitCsvFirstColumn(std::string_view line, std::string& outKey, std::string& outRest) {
+    size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (i >= line.size()) return false;
+
+    std::string first;
+    if (line[i] == '"') {
+        ++i;
+        while (i < line.size()) {
+            if (line[i] == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') {
+                    first.push_back('"');
+                    i += 2;
+                } else {
+                    ++i;
+                    break;
+                }
+            } else {
+                first.push_back(line[i++]);
+            }
+        }
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        if (i >= line.size() || line[i] != ',') return false;
+        ++i;
+    } else {
+        size_t comma = line.find(',', i);
+        if (comma == std::string_view::npos) return false;
+        first = FarLngParser::Trim(line.substr(i, comma - i));
+        i = comma + 1;
+    }
+
+    std::string rest = FarLngParser::Trim(line.substr(i));
+    if (rest.size() >= 2 && rest.front() == '"' && rest.back() == '"') {
+        std::string inner = rest.substr(1, rest.size() - 2);
+        std::string unescaped;
+        unescaped.reserve(inner.size());
+        for (size_t j = 0; j < inner.size(); ++j) {
+            if (inner[j] == '"' && j + 1 < inner.size() && inner[j + 1] == '"') {
+                unescaped.push_back('"');
+                ++j;
+            } else if (inner[j] == '\\' && j + 1 < inner.size() && inner[j + 1] == '"') {
+                unescaped.push_back('"');
+                ++j;
+            } else {
+                unescaped.push_back(inner[j]);
+            }
+        }
+        rest = std::move(unescaped);
+    }
+
+    outKey = FarLngParser::Trim(first);
+    outRest = std::move(rest);
+    return true;
+}
+
+std::string StripSurroundingQuotes(std::string_view raw) {
+    std::string s = FarLngParser::Trim(raw);
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+        return FarLngParser::UnescapeQuotes(s.substr(1, s.size() - 2));
+    }
+    return s;
+}
+
+bool ContainsWhitespace(std::string_view s) {
+    for (unsigned char ch : s) {
+        if (std::isspace(ch) != 0) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+std::vector<FarLngParser::BulkKeyEntry> FarLngParser::ParseBulkKeys(
+    std::string_view input,
+    BulkDelimiterMode mode,
+    const std::vector<KeyBlock>& existingBlocks
+) {
+    std::vector<BulkKeyEntry> results;
+    std::unordered_set<std::string> existingKeys;
+    existingKeys.reserve(existingBlocks.size());
+    for (const auto& b : existingBlocks) {
+        existingKeys.insert(b.key);
+    }
+    std::unordered_set<std::string> seenInInput;
+
+    size_t pos = 0;
+    size_t lineNum = 0;
+    while (pos <= input.size()) {
+        size_t nl = input.find('\n', pos);
+        std::string_view line = (nl == std::string_view::npos)
+            ? input.substr(pos)
+            : input.substr(pos, nl - pos);
+        ++lineNum;
+
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+
+        std::string trimmed = Trim(line);
+        if (!trimmed.empty() && trimmed.front() != '#') {
+            BulkDelimiterMode effective = mode;
+            if (effective == BulkDelimiterMode::Auto) {
+                if (line.find('\t') != std::string_view::npos) {
+                    effective = BulkDelimiterMode::Tab;
+                } else if (trimmed.find(':') != std::string::npos) {
+                    effective = BulkDelimiterMode::Colon;
+                } else if (trimmed.find(',') != std::string::npos) {
+                    effective = BulkDelimiterMode::Csv;
+                } else {
+                    effective = BulkDelimiterMode::Colon;
+                }
+            }
+
+            std::string key;
+            std::string baseText;
+            bool splitOk = false;
+
+            if (effective == BulkDelimiterMode::Tab) {
+                size_t sep = line.find('\t');
+                if (sep != std::string_view::npos) {
+                    key = Trim(line.substr(0, sep));
+                    baseText = StripSurroundingQuotes(line.substr(sep + 1));
+                    splitOk = true;
+                }
+            } else if (effective == BulkDelimiterMode::Csv) {
+                splitOk = SplitCsvFirstColumn(line, key, baseText);
+            } else {
+                size_t sep = trimmed.find(':');
+                if (sep != std::string::npos) {
+                    key = Trim(std::string_view(trimmed).substr(0, sep));
+                    baseText = StripSurroundingQuotes(std::string_view(trimmed).substr(sep + 1));
+                    splitOk = true;
+                }
+            }
+
+            BulkKeyEntry entry;
+            entry.lineNumber = lineNum;
+            entry.key = splitOk ? key : trimmed;
+            entry.baseText = baseText;
+
+            if (!splitOk || key.empty()) {
+                entry.valid = false;
+                entry.skipReason = "Could not split key and base text";
+            } else if (ContainsWhitespace(key)) {
+                entry.valid = false;
+                entry.skipReason = "Key name cannot contain spaces";
+            } else if (existingKeys.count(key) > 0) {
+                entry.valid = false;
+                entry.skipReason = "Key already exists in file";
+            } else if (seenInInput.count(key) > 0) {
+                entry.valid = false;
+                entry.skipReason = "Duplicate key in pasted text";
+            } else {
+                seenInInput.insert(key);
+                entry.valid = true;
+            }
+            results.push_back(std::move(entry));
+        }
+
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+
+    return results;
 }
 
 } // namespace Far2lLng

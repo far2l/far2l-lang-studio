@@ -6,12 +6,16 @@
 #include <wx/artprov.h>
 #include <wx/utils.h>
 #include <wx/settings.h>
+#include <wx/dialog.h>
+#include <wx/checkbox.h>
+#include <wx/choicdlg.h>
 #include <set>
 #include <map>
 
 namespace Far2lLng {
 
 wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
+    EVT_CLOSE(MainFrame::OnClose)
     EVT_MENU(ID_OPEN_FILE, MainFrame::OnOpenFile)
     EVT_MENU(ID_SAVE_FILE, MainFrame::OnSaveFile)
     EVT_MENU(ID_SAVE_FILE_AS, MainFrame::OnSaveFileAs)
@@ -20,6 +24,7 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_REDO, MainFrame::OnRedo)
     EVT_MENU(ID_MARK_VERIFIED, MainFrame::OnMarkKeyVerified)
     EVT_MENU(ID_MARK_NEEDS_UPDATE, MainFrame::OnMarkKeyNeedsUpdate)
+    EVT_MENU(ID_BULK_ADD_KEYS, MainFrame::OnBulkAddKeys)
     EVT_MENU(ID_NEXT_INCOMPLETE, MainFrame::OnNextIncomplete)
     EVT_MENU(ID_PREV_INCOMPLETE, MainFrame::OnPrevIncomplete)
     EVT_MENU(ID_JUMP_KEY, MainFrame::OnJumpToKey)
@@ -41,6 +46,7 @@ wxEND_EVENT_TABLE()
 
 MainFrame::MainFrame(const wxString& title, const wxPoint& pos, const wxSize& size)
     : wxFrame(nullptr, wxID_ANY, title, pos, size)
+    , m_baseTitle(title)
     , m_spellTimer(this, ID_SPELL_TIMER)
 {
     m_spellCheckEnabled = m_spellChecker.IsAvailable();
@@ -76,6 +82,8 @@ void MainFrame::InitMenuBar() {
     menuEdit->AppendSeparator();
     menuEdit->Append(ID_MARK_VERIFIED, "Mark Key as &Verified (Clear upd:)\tCtrl+Shift+C");
     menuEdit->Append(ID_MARK_NEEDS_UPDATE, "Tag Key as &Needs Update (upd:)\tCtrl+Shift+U");
+    menuEdit->AppendSeparator();
+    menuEdit->Append(ID_BULK_ADD_KEYS, "&Add Keys from Text (CSV/TSV)...\tCtrl+Shift+A");
     menuBar->Append(menuEdit, "&Edit");
 
     // View
@@ -120,6 +128,8 @@ void MainFrame::InitToolBar() {
     toolBar->AddSeparator();
     toolBar->AddTool(ID_PREV_INCOMPLETE, "Previous Incomplete", wxArtProvider::GetBitmap(wxART_GO_UP, wxART_TOOLBAR));
     toolBar->AddTool(ID_NEXT_INCOMPLETE, "Next Incomplete", wxArtProvider::GetBitmap(wxART_GO_DOWN, wxART_TOOLBAR));
+    toolBar->AddSeparator();
+    toolBar->AddTool(ID_BULK_ADD_KEYS, "Add Keys", wxArtProvider::GetBitmap(wxART_NEW, wxART_TOOLBAR), "Bulk add keys from Key:/TSV/CSV text");
     toolBar->Realize();
 }
 
@@ -298,7 +308,7 @@ bool MainFrame::LoadFile(const std::string& path) {
 
     m_undoStack.clear();
     m_redoStack.clear();
-    m_isModified = false;
+    SetModified(false);
 
     // Automatically probe and activate installed Enchant dictionaries for loaded languages
     m_spellChecker.ActivateDictionariesForLanguages(m_lngFile.languages);
@@ -350,9 +360,60 @@ bool MainFrame::SaveFile(const std::string& path) {
         wxMessageBox(wxString::FromUTF8(err), "Save Error", wxICON_ERROR | wxOK, this);
         return false;
     }
-    m_isModified = false;
+    SetModified(false);
     SetStatusText("File saved", 2);
     return true;
+}
+
+void MainFrame::UpdateWindowTitle() {
+    wxString title = m_isModified ? "* " + m_baseTitle : m_baseTitle;
+    if (!m_lngFile.filePath.empty()) {
+        title += " - " + wxString::FromUTF8(m_lngFile.filePath);
+    }
+    SetTitle(title);
+}
+
+void MainFrame::SetModified(bool modified) {
+    if (m_isModified == modified) return;
+    m_isModified = modified;
+    UpdateWindowTitle();
+    SetStatusText(modified ? "Modified" : "Synced", 2);
+}
+
+bool MainFrame::SaveFileInteractive() {
+    if (m_lngFile.filePath.empty()) {
+        wxFileDialog saveFileDialog(this, "Save Far2l Language File", "", "lang.inc",
+            "Far2l files (*.lng;*.inc)|*.lng;*.inc|All files (*.*)|*.*",
+            wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (saveFileDialog.ShowModal() == wxID_CANCEL) {
+            return false;
+        }
+        return SaveFile(saveFileDialog.GetPath().ToStdString());
+    }
+    return SaveFile(m_lngFile.filePath);
+}
+
+bool MainFrame::PromptSaveIfModified(const wxString& actionVerb) {
+    if (!m_isModified) {
+        return true;
+    }
+
+    wxMessageDialog dlg(
+        this,
+        "Your translations are modified.\nDo you want to save them before " + actionVerb + "?",
+        "Unsaved Changes",
+        wxYES_NO | wxCANCEL | wxICON_WARNING
+    );
+    dlg.SetYesNoCancelLabels("Save", "Don't Save", "Cancel");
+
+    const int choice = dlg.ShowModal();
+    if (choice == wxID_YES) {
+        return SaveFileInteractive();
+    }
+    if (choice == wxID_NO) {
+        return true;
+    }
+    return false;
 }
 
 void MainFrame::UpdateTreeCtrl() {
@@ -478,6 +539,9 @@ void MainFrame::SaveCurrentKeyValues() {
 }
 
 void MainFrame::OnOpenFile(wxCommandEvent& /*event*/) {
+    if (!PromptSaveIfModified("opening another file")) {
+        return;
+    }
     wxFileDialog openFileDialog(this, "Open Far2l Language File", "", "",
         "Far2l files (*.lng;*.inc;*.m4)|*.lng;*.inc;*.m4|All files (*.*)|*.*",
         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -486,12 +550,8 @@ void MainFrame::OnOpenFile(wxCommandEvent& /*event*/) {
     LoadFile(openFileDialog.GetPath().ToStdString());
 }
 
-void MainFrame::OnSaveFile(wxCommandEvent& event) {
-    if (m_lngFile.filePath.empty()) {
-        OnSaveFileAs(event);
-    } else {
-        SaveFile(m_lngFile.filePath);
-    }
+void MainFrame::OnSaveFile(wxCommandEvent& /*event*/) {
+    SaveFileInteractive();
 }
 
 void MainFrame::OnSaveFileAs(wxCommandEvent& /*event*/) {
@@ -504,7 +564,15 @@ void MainFrame::OnSaveFileAs(wxCommandEvent& /*event*/) {
 }
 
 void MainFrame::OnExit(wxCommandEvent& /*event*/) {
-    Close(true);
+    Close(false);
+}
+
+void MainFrame::OnClose(wxCloseEvent& event) {
+    if (event.CanVeto() && !PromptSaveIfModified("exiting")) {
+        event.Veto();
+        return;
+    }
+    event.Skip();
 }
 
 void MainFrame::OnUndo(wxCommandEvent& /*event*/) {
@@ -535,7 +603,7 @@ void MainFrame::OnMarkKeyVerified(wxCommandEvent& /*event*/) {
         t.isUpd = false;
     }
     DisplaySelectedKey(m_selectedBlockIndex);
-    m_isModified = true;
+    SetModified(true);
 }
 
 void MainFrame::OnMarkKeyNeedsUpdate(wxCommandEvent& /*event*/) {
@@ -546,7 +614,210 @@ void MainFrame::OnMarkKeyNeedsUpdate(wxCommandEvent& /*event*/) {
         if (i != 1) b.translations[i].isUpd = true; // keep English clean
     }
     DisplaySelectedKey(m_selectedBlockIndex);
-    m_isModified = true;
+    SetModified(true);
+}
+
+void MainFrame::OnBulkAddKeys(wxCommandEvent& /*event*/) {
+    if (m_lngFile.languages.empty()) {
+        wxMessageBox("Please load a Far2l .lng/lang.inc file first.", "Add Keys", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    SaveCurrentKeyValues();
+
+    wxDialog dlg(this, wxID_ANY, "Bulk Add New Keys (Key: / TSV / CSV)",
+                 wxDefaultPosition, wxSize(640, 500),
+                 wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* topSizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* hint = new wxStaticText(&dlg, wxID_ANY,
+        "Paste one key per line:  Key: Base text   |   Key<TAB>Base text   |   Key, \"Base text\"\n"
+        "Non-base languages will be tagged with upd: so you can translate them afterwards.");
+    topSizer->Add(hint, 0, wxALL, 8);
+
+    auto* optsSizer = new wxBoxSizer(wxHORIZONTAL);
+    optsSizer->Add(new wxStaticText(&dlg, wxID_ANY, "Format:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    wxArrayString fmtChoices;
+    fmtChoices.Add("Auto-detect");
+    fmtChoices.Add("Colon (Key: text)");
+    fmtChoices.Add("Tab-separated (TSV)");
+    fmtChoices.Add("Comma-separated (CSV)");
+    auto* choiceFormat = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, fmtChoices);
+    choiceFormat->SetSelection(0);
+    optsSizer->Add(choiceFormat, 0, wxRIGHT, 12);
+
+    optsSizer->Add(new wxStaticText(&dlg, wxID_ANY, "Base Language:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    wxArrayString langChoices;
+    const size_t engIdx = FindEnglishLanguageIndex();
+    for (const auto& l : m_lngFile.languages) {
+        langChoices.Add(wxString::Format("#%d %s (%s)", l.id, l.name, l.code));
+    }
+    auto* choiceBaseLang = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, langChoices);
+    choiceBaseLang->SetSelection(static_cast<int>(engIdx));
+    optsSizer->Add(choiceBaseLang, 0, wxRIGHT, 12);
+
+    auto* chkLabel = new wxCheckBox(&dlg, wxID_ANY, "Add l: label");
+    auto* chkBeforeLast = new wxCheckBox(&dlg, wxID_ANY, "Before \"#Must be the last\"");
+    bool hasMustBeLast = false;
+    if (!m_lngFile.blocks.empty()) {
+        for (const auto& c : m_lngFile.blocks.back().commentsBefore) {
+            if (wxString::FromUTF8(c).Lower().Contains("must be the last")) {
+                hasMustBeLast = true;
+                break;
+            }
+        }
+    }
+    chkBeforeLast->SetValue(hasMustBeLast);
+    chkBeforeLast->Enable(hasMustBeLast);
+
+    optsSizer->Add(chkLabel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    optsSizer->Add(chkBeforeLast, 0, wxALIGN_CENTER_VERTICAL);
+    topSizer->Add(optsSizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+    auto* txtInput = new wxTextCtrl(&dlg, wxID_ANY,
+        wxEmptyString, wxDefaultPosition, wxDefaultSize,
+        wxTE_MULTILINE | wxTE_DONTWRAP);
+    txtInput->SetHint("NewFunKey1: Open folder\nNewFunKey2: &Close tab\n");
+    wxFont monoFont(10, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    txtInput->SetFont(monoFont);
+    topSizer->Add(txtInput, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    auto* lblPreview = new wxStaticText(&dlg, wxID_ANY, "0 ready, 0 skipped");
+    auto* previewRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnPreview = new wxButton(&dlg, wxID_ANY, "Validate / Preview");
+    auto* btnGoogleBatch = new wxButton(&dlg, wxID_ANY, "Open Base Texts in Google Translate...");
+    previewRow->Add(btnPreview, 0, wxRIGHT, 8);
+    previewRow->Add(lblPreview, 1, wxALIGN_CENTER_VERTICAL);
+    previewRow->Add(btnGoogleBatch, 0);
+    topSizer->Add(previewRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    auto* btnSizer = dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL);
+    topSizer->Add(btnSizer, 0, wxEXPAND | wxALL, 8);
+
+    auto parseCurrent = [&]() {
+        auto mode = static_cast<FarLngParser::BulkDelimiterMode>(choiceFormat->GetSelection());
+        auto utf8Buf = txtInput->GetValue().ToUTF8();
+        std::string utf8Input(utf8Buf.data() ? utf8Buf.data() : "", utf8Buf.length());
+        return FarLngParser::ParseBulkKeys(utf8Input, mode, m_lngFile.blocks);
+    };
+
+    auto updatePreview = [&]() {
+        const auto rows = parseCurrent();
+        size_t okCount = 0;
+        size_t skipCount = 0;
+        for (const auto& r : rows) {
+            if (r.valid) ++okCount;
+            else ++skipCount;
+        }
+        lblPreview->SetLabel(wxString::Format("%zu ready, %zu skipped (duplicate/invalid)", okCount, skipCount));
+    };
+
+    btnPreview->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { updatePreview(); });
+    txtInput->Bind(wxEVT_TEXT, [&](wxCommandEvent&) { updatePreview(); });
+    choiceFormat->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) { updatePreview(); });
+
+    btnGoogleBatch->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        const auto rows = parseCurrent();
+        std::string joined;
+        for (const auto& r : rows) {
+            if (r.valid && !r.baseText.empty()) {
+                if (!joined.empty()) joined.push_back('\n');
+                joined += r.baseText;
+            }
+        }
+        if (joined.empty()) {
+            wxMessageBox("Paste at least one valid key first.", "Google Translate", wxICON_INFORMATION | wxOK, &dlg);
+            return;
+        }
+        const int baseSel = choiceBaseLang->GetSelection();
+        const std::string srcCode = (baseSel >= 0 && static_cast<size_t>(baseSel) < m_lngFile.languages.size())
+            ? m_lngFile.languages[baseSel].code : "en";
+        wxArrayString targetChoices;
+        std::vector<std::string> targetCodes;
+        for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+            if (static_cast<int>(i) == baseSel) continue;
+            targetChoices.Add(wxString::FromUTF8(m_lngFile.languages[i].name + " (" + m_lngFile.languages[i].code + ")"));
+            targetCodes.push_back(m_lngFile.languages[i].code);
+        }
+        if (targetChoices.IsEmpty()) return;
+        wxSingleChoiceDialog langDlg(&dlg, "Choose target language for Google Translate:", "Google Translate", targetChoices);
+        if (langDlg.ShowModal() == wxID_OK) {
+            std::string url = FarLngParser::BuildGoogleTranslateUrl(joined, targetCodes[langDlg.GetSelection()], srcCode);
+            wxLaunchDefaultBrowser(wxString::FromUTF8(url));
+        }
+    });
+
+    dlg.SetSizer(topSizer);
+    dlg.CentreOnParent();
+
+    if (dlg.ShowModal() != wxID_OK) {
+        return;
+    }
+
+    const auto parsed = parseCurrent();
+    std::vector<KeyBlock> newBlocks;
+    const int baseSel = choiceBaseLang->GetSelection();
+    const size_t baseIdx = (baseSel >= 0 && static_cast<size_t>(baseSel) < m_lngFile.languages.size())
+        ? static_cast<size_t>(baseSel) : engIdx;
+
+    const size_t baseLine = (chkBeforeLast->GetValue() && !m_lngFile.blocks.empty())
+        ? m_lngFile.blocks.back().lineIndex
+        : (m_lngFile.blocks.empty() ? 1 : m_lngFile.blocks.back().lineIndex + m_lngFile.languages.size() + 2);
+
+    for (const auto& entry : parsed) {
+        if (!entry.valid) continue;
+
+        KeyBlock block;
+        block.id = entry.key + "_" + std::to_string(baseLine + newBlocks.size());
+        block.key = entry.key;
+        if (chkLabel->GetValue()) {
+            block.labels.push_back("l:");
+        }
+        block.lineIndex = baseLine + newBlocks.size() * (m_lngFile.languages.size() + 2);
+        block.prefixGroup = FarLngParser::DetectPrefixGroup(entry.key);
+
+        for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+            TranslationValue tv;
+            tv.text = entry.baseText;
+            tv.isUpd = (i != baseIdx);
+            tv.isEmpty = entry.baseText.empty();
+            tv.hotkey = FarLngParser::ExtractHotkey(entry.baseText);
+            tv.rawLine = FarLngParser::FormatTranslationLine(tv);
+            block.translations.push_back(std::move(tv));
+        }
+
+        newBlocks.push_back(std::move(block));
+    }
+
+    if (newBlocks.empty()) {
+        wxMessageBox("No valid new keys to add.", "Add Keys", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    m_undoStack.push_back(m_lngFile);
+    m_redoStack.clear();
+
+    size_t firstNewIdx = m_lngFile.blocks.size();
+    if (chkBeforeLast->GetValue() && !m_lngFile.blocks.empty()) {
+        firstNewIdx = m_lngFile.blocks.size() - 1;
+        m_lngFile.blocks.back().lineIndex = baseLine + newBlocks.size() * (m_lngFile.languages.size() + 2);
+        auto insertIt = m_lngFile.blocks.end() - 1;
+        m_lngFile.blocks.insert(insertIt, newBlocks.begin(), newBlocks.end());
+    } else {
+        m_lngFile.blocks.insert(m_lngFile.blocks.end(), newBlocks.begin(), newBlocks.end());
+    }
+
+    SetModified(true);
+    m_selectedPrefixGroup.Clear();
+    m_filterStatus = FilterStatus::All;
+    m_filterChoice->SetSelection(0);
+    m_searchTerm.Clear();
+    m_searchCtrl->ChangeValue("");
+    UpdateTreeCtrl();
+    UpdateKeyList();
+    DisplaySelectedKey(firstNewIdx);
+    SetStatusText(wxString::Format("%zu Keys loaded", m_lngFile.blocks.size()), 1);
+    SetStatusText(wxString::Format("Added %zu new key(s)", newBlocks.size()), 0);
 }
 
 void MainFrame::OnNextIncomplete(wxCommandEvent& /*event*/) {
@@ -673,7 +944,7 @@ void MainFrame::OnTranslationTextChange(wxCommandEvent& /*event*/) {
     if (m_isApplyingStyle) {
         return;
     }
-    m_isModified = true;
+    SetModified(true);
     if (m_spellCheckEnabled) {
         // Debounce live spell checking while typing
         m_spellTimer.StartOnce(350);
@@ -799,7 +1070,7 @@ void MainFrame::OnTranslationContextMenu(wxContextMenuEvent& event) {
             static_cast<size_t>(id - ID_SPELL_SUGGEST_BASE) < suggestions.size()) {
             const wxString replacement = wxString::FromUTF8(suggestions[id - ID_SPELL_SUGGEST_BASE]);
             ctrl->Replace(wordStart, wordEnd, replacement);
-            m_isModified = true;
+            SetModified(true);
             ApplySpellCheckToRow(static_cast<size_t>(row));
         } else if (id == wxID_CUT) {
             ctrl->Cut();
@@ -816,7 +1087,7 @@ void MainFrame::OnTranslationContextMenu(wxContextMenuEvent& event) {
 }
 
 void MainFrame::OnToggleUpdClicked(wxCommandEvent& /*event*/) {
-    m_isModified = true;
+    SetModified(true);
 }
 
 size_t MainFrame::FindEnglishLanguageIndex() const {
@@ -866,7 +1137,7 @@ void MainFrame::OnCopyEnglishClicked(wxCommandEvent& event) {
         wxString eng = m_langRows[engIdx].textCtrl->GetValue();
         m_langRows[row].textCtrl->SetValue(eng);
         m_langRows[row].btnUpd->SetValue(true);
-        m_isModified = true;
+        SetModified(true);
     }
 }
 
