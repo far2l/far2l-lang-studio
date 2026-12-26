@@ -17,11 +17,28 @@ endif()
 find_package(wxWidgets REQUIRED COMPONENTS core base adv net)
 include(${wxWidgets_USE_FILE})
 
+# Optional local spell checking via Enchant (supports Hunspell, Aspell, Nuspell, etc.)
+find_package(PkgConfig QUIET)
+set(HAVE_ENCHANT FALSE)
+if(PkgConfig_FOUND)
+    pkg_check_modules(ENCHANT enchant-2)
+    if(NOT ENCHANT_FOUND)
+        pkg_check_modules(ENCHANT enchant)
+    endif()
+    if(ENCHANT_FOUND)
+        set(HAVE_ENCHANT TRUE)
+        message(STATUS "Enchant spell checker found: ${ENCHANT_VERSION}")
+    else()
+        message(STATUS "Enchant not found; building without local spell checking. Install libenchant-2-dev to enable.")
+    endif()
+endif()
+
 # Source files
 set(SOURCES
     src/TranslationEditorApp.cpp
     src/MainFrame.cpp
     src/FarLngParser.cpp
+    src/SpellChecker.cpp
 )
 
 set(HEADERS
@@ -29,14 +46,21 @@ set(HEADERS
     src/MainFrame.h
     src/FarLngParser.h
     src/FarLngData.h
+    src/SpellChecker.h
 )
 
 # Executable
 add_executable(far2l_lng_editor ${SOURCES} ${HEADERS})
 
 target_include_directories(far2l_lng_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-
 target_link_libraries(far2l_lng_editor PRIVATE ${wxWidgets_LIBRARIES})
+
+if(HAVE_ENCHANT)
+    target_compile_definitions(far2l_lng_editor PRIVATE HAVE_ENCHANT=1)
+    target_include_directories(far2l_lng_editor PRIVATE ${ENCHANT_INCLUDE_DIRS})
+    target_link_directories(far2l_lng_editor PRIVATE ${ENCHANT_LIBRARY_DIRS})
+    target_link_libraries(far2l_lng_editor PRIVATE ${ENCHANT_LIBRARIES})
+endif()
 
 # Installation target
 install(TARGETS far2l_lng_editor DESTINATION bin)

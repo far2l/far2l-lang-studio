@@ -20,7 +20,15 @@ public:
     static std::string FormatTranslationLine(const TranslationValue& val);
 
     static std::string DetectPrefixGroup(std::string_view key);
+    static std::string DetectLanguageCode(std::string_view langName);
     static std::optional<char> ExtractHotkey(std::string_view text);
+    static std::string StripHotkeys(std::string_view text);
+    static std::string UrlEncode(std::string_view value);
+    static std::string BuildGoogleTranslateUrl(
+        std::string_view sourceText,
+        std::string_view targetLangCode,
+        std::string_view sourceLangCode = "en"
+    );
 
     static std::string Trim(std::string_view s);
     static std::string UnescapeQuotes(std::string_view s);

@@ -4,6 +4,8 @@
 #include <wx/filedlg.h>
 #include <wx/textdlg.h>
 #include <wx/artprov.h>
+#include <wx/utils.h>
+#include <wx/settings.h>
 #include <set>
 #include <map>
 
@@ -25,6 +27,8 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_TOGGLE_VIEW_MODE, MainFrame::OnToggleViewMode)
     EVT_MENU(ID_CHECK_HOTKEYS, MainFrame::OnCheckHotkeys)
     EVT_MENU(ID_CHECK_INTEGRITY, MainFrame::OnCheckIntegrity)
+    EVT_MENU(ID_TOGGLE_SPELLCHECK, MainFrame::OnToggleSpellCheck)
+    EVT_MENU(ID_SPELL_DICTIONARIES, MainFrame::OnShowSpellDictionaries)
     EVT_MENU(ID_STATISTICS, MainFrame::OnStatistics)
     EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_TREE_SEL_CHANGED(ID_TREE_CTRL, MainFrame::OnTreeItemSelected)
@@ -32,11 +36,17 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_TEXT(ID_SEARCH_CTRL, MainFrame::OnSearchUpdated)
     EVT_CHOICE(ID_FILTER_CHOICE, MainFrame::OnFilterChanged)
     EVT_CHOICE(ID_SORT_CHOICE, MainFrame::OnSortChanged)
+    EVT_TIMER(ID_SPELL_TIMER, MainFrame::OnSpellTimer)
 wxEND_EVENT_TABLE()
 
 MainFrame::MainFrame(const wxString& title, const wxPoint& pos, const wxSize& size)
     : wxFrame(nullptr, wxID_ANY, title, pos, size)
+    , m_spellTimer(this, ID_SPELL_TIMER)
 {
+    m_spellCheckEnabled = m_spellChecker.IsAvailable();
+    m_defaultTextFg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+    m_defaultTextBg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+
     InitMenuBar();
     InitToolBar();
     InitControls();
@@ -86,6 +96,10 @@ void MainFrame::InitMenuBar() {
     auto* menuTools = new wxMenu();
     menuTools->Append(ID_CHECK_HOTKEYS, "Check Hotkey &Accelerators (&X)...");
     menuTools->Append(ID_CHECK_INTEGRITY, "Validate Fixed-Structure &Integrity...");
+    menuTools->AppendSeparator();
+    auto* spellToggle = menuTools->AppendCheckItem(ID_TOGGLE_SPELLCHECK, "Enable Live &Spell Check (Enchant)");
+    spellToggle->Check(m_spellCheckEnabled);
+    menuTools->Append(ID_SPELL_DICTIONARIES, "Active Spell Check &Dictionaries...");
     menuBar->Append(menuTools, "&Tools");
 
     // Help
@@ -220,20 +234,34 @@ void MainFrame::InitControls() {
         boldFont.SetWeight(wxFONTWEIGHT_BOLD);
         m_langRows[i].labelName->SetFont(boldFont);
 
+        m_langRows[i].labelDict = new wxStaticText(rowPanel, wxID_ANY, "");
+        m_langRows[i].labelDict->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
         m_langRows[i].labelHotkey = new wxStaticText(rowPanel, wxID_ANY, "");
         m_langRows[i].btnUpd = new wxToggleButton(rowPanel, ID_ROW_UPD_BASE + static_cast<int>(i), "upd:");
 
         metaRow->Add(m_langRows[i].labelId, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
         metaRow->Add(m_langRows[i].labelName, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+        metaRow->Add(m_langRows[i].labelDict, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
         metaRow->Add(m_langRows[i].labelHotkey, 1, wxALIGN_CENTER_VERTICAL);
         metaRow->Add(m_langRows[i].btnUpd, 0, wxALIGN_CENTER_VERTICAL);
         rowSizer->Add(metaRow, 0, wxEXPAND | wxALL, 4);
 
         auto* editRow = new wxBoxSizer(wxHORIZONTAL);
-        m_langRows[i].textCtrl = new wxTextCtrl(rowPanel, ID_ROW_TEXT_BASE + static_cast<int>(i), wxEmptyString);
+        // Multiline + RICH2 is required on GTK3 for wxTextCtrl::SetStyle red wavy/dashed spellcheck underlines
+        m_langRows[i].textCtrl = new wxTextCtrl(
+            rowPanel,
+            ID_ROW_TEXT_BASE + static_cast<int>(i),
+            wxEmptyString,
+            wxDefaultPosition,
+            wxSize(-1, 36),
+            wxTE_MULTILINE | wxTE_RICH2 | wxTE_PROCESS_ENTER | wxTE_BESTWRAP
+        );
+        m_langRows[i].btnGoogleTranslate = new wxButton(rowPanel, ID_ROW_GT_BASE + static_cast<int>(i), "Google", wxDefaultPosition, wxSize(65, -1));
+        m_langRows[i].btnGoogleTranslate->SetToolTip("Open translate.google.com to translate English text");
         m_langRows[i].btnCopyEnglish = new wxButton(rowPanel, ID_ROW_COPY_BASE + static_cast<int>(i), "Copy EN", wxDefaultPosition, wxSize(70, -1));
 
         editRow->Add(m_langRows[i].textCtrl, 1, wxEXPAND | wxRIGHT, 4);
+        editRow->Add(m_langRows[i].btnGoogleTranslate, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
         editRow->Add(m_langRows[i].btnCopyEnglish, 0, wxALIGN_CENTER_VERTICAL);
         rowSizer->Add(editRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
 
@@ -243,6 +271,9 @@ void MainFrame::InitControls() {
         // Bind events
         m_langRows[i].btnUpd->Bind(wxEVT_TOGGLEBUTTON, &MainFrame::OnToggleUpdClicked, this);
         m_langRows[i].textCtrl->Bind(wxEVT_TEXT, &MainFrame::OnTranslationTextChange, this);
+        m_langRows[i].textCtrl->Bind(wxEVT_TEXT_ENTER, &MainFrame::OnTranslationTextEnter, this);
+        m_langRows[i].textCtrl->Bind(wxEVT_CONTEXT_MENU, &MainFrame::OnTranslationContextMenu, this);
+        m_langRows[i].btnGoogleTranslate->Bind(wxEVT_BUTTON, &MainFrame::OnGoogleTranslateClicked, this);
         m_langRows[i].btnCopyEnglish->Bind(wxEVT_BUTTON, &MainFrame::OnCopyEnglishClicked, this);
     }
 
@@ -269,11 +300,35 @@ bool MainFrame::LoadFile(const std::string& path) {
     m_redoStack.clear();
     m_isModified = false;
 
-    // Update language row titles
+    // Automatically probe and activate installed Enchant dictionaries for loaded languages
+    m_spellChecker.ActivateDictionariesForLanguages(m_lngFile.languages);
+
+    // Update language row titles, dictionary status, and action tooltips
+    const size_t engIdx = FindEnglishLanguageIndex();
     for (size_t i = 0; i < m_langRows.size() && i < m_lngFile.languages.size(); ++i) {
         const auto& lang = m_lngFile.languages[i];
         m_langRows[i].labelId->SetLabel(wxString::Format("#%d %s", lang.id, lang.code));
         m_langRows[i].labelName->SetLabel(wxString::FromUTF8(lang.name + " (" + lang.description + ")"));
+
+        std::string dictTag = m_spellChecker.GetActiveDictTag(lang.code);
+        if (!dictTag.empty()) {
+            m_langRows[i].labelDict->SetLabel(wxString::FromUTF8("dict: " + dictTag));
+            m_langRows[i].labelDict->SetForegroundColour(wxColour(22, 130, 70));
+        } else if (m_spellChecker.IsAvailable()) {
+            m_langRows[i].labelDict->SetLabel("no dict");
+            m_langRows[i].labelDict->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+        } else {
+            m_langRows[i].labelDict->SetLabel("");
+        }
+
+        const bool isEnglish = (i == engIdx);
+        m_langRows[i].btnGoogleTranslate->Enable(!isEnglish);
+        m_langRows[i].btnCopyEnglish->Enable(!isEnglish);
+        if (!isEnglish) {
+            m_langRows[i].btnGoogleTranslate->SetToolTip(
+                wxString::FromUTF8("Open translate.google.com (English -> " + lang.name + ")")
+            );
+        }
     }
 
     UpdateTreeCtrl();
@@ -402,6 +457,8 @@ void MainFrame::DisplaySelectedKey(size_t blockIndex) {
             m_langRows[i].labelHotkey->SetLabel("");
         }
     }
+
+    RunSpellCheckAllRows();
 }
 
 void MainFrame::SaveCurrentKeyValues() {
@@ -613,17 +670,200 @@ void MainFrame::OnListItemSelected(wxListEvent& event) {
 }
 
 void MainFrame::OnTranslationTextChange(wxCommandEvent& /*event*/) {
+    if (m_isApplyingStyle) {
+        return;
+    }
     m_isModified = true;
+    if (m_spellCheckEnabled) {
+        // Debounce live spell checking while typing
+        m_spellTimer.StartOnce(350);
+    }
+}
+
+void MainFrame::OnTranslationTextEnter(wxCommandEvent& event) {
+    // Advance focus to the next language row instead of inserting a raw newline into a Far2l string
+    int row = event.GetId() - ID_ROW_TEXT_BASE;
+    if (row >= 0 && static_cast<size_t>(row + 1) < m_langRows.size()) {
+        m_langRows[row + 1].textCtrl->SetFocus();
+    }
+}
+
+void MainFrame::OnSpellTimer(wxTimerEvent& /*event*/) {
+    RunSpellCheckAllRows();
+}
+
+void MainFrame::ApplySpellCheckToRow(size_t rowIndex) {
+    if (rowIndex >= m_langRows.size() || !m_langRows[rowIndex].textCtrl) {
+        return;
+    }
+
+    wxTextCtrl* ctrl = m_langRows[rowIndex].textCtrl;
+    const wxString text = ctrl->GetValue();
+    if (text.IsEmpty()) {
+        return;
+    }
+
+    m_isApplyingStyle = true;
+
+    // Reset full range to default text appearance
+    wxTextAttr normalAttr;
+    normalAttr.SetTextColour(m_defaultTextFg);
+    normalAttr.SetBackgroundColour(m_defaultTextBg);
+#if wxCHECK_VERSION(3, 1, 3)
+    normalAttr.SetFontUnderlined(wxTEXT_ATTR_UNDERLINE_NONE);
+#else
+    normalAttr.SetFontUnderlined(false);
+#endif
+    ctrl->SetStyle(0, static_cast<long>(text.length()), normalAttr);
+
+    if (m_spellCheckEnabled && rowIndex < m_lngFile.languages.size()) {
+        const std::string& langCode = m_lngFile.languages[rowIndex].code;
+        if (m_spellChecker.HasDictionary(langCode)) {
+            const auto misspelled = m_spellChecker.CheckText(text, langCode);
+            if (!misspelled.empty()) {
+                wxTextAttr typoAttr;
+                typoAttr.SetTextColour(wxColour(185, 28, 28));
+#if wxCHECK_VERSION(3, 1, 3)
+                // Red wavy / special spellcheck underline supported natively on GTK3 / MSW (wxWidgets 3.1.3+)
+                typoAttr.SetFontUnderlined(wxTEXT_ATTR_UNDERLINE_SPECIAL, wxColour(220, 38, 38));
+#else
+                // Universal fallback for wxWidgets 3.0
+                typoAttr.SetFontUnderlined(true);
+                typoAttr.SetBackgroundColour(wxColour(254, 226, 226));
+#endif
+                for (const auto& span : misspelled) {
+                    ctrl->SetStyle(span.start, span.end, typoAttr);
+                }
+            }
+        }
+    }
+
+    m_isApplyingStyle = false;
+}
+
+void MainFrame::RunSpellCheckAllRows() {
+    for (size_t i = 0; i < m_langRows.size(); ++i) {
+        ApplySpellCheckToRow(i);
+    }
+}
+
+void MainFrame::OnTranslationContextMenu(wxContextMenuEvent& event) {
+    auto* ctrl = dynamic_cast<wxTextCtrl*>(event.GetEventObject());
+    if (!ctrl) {
+        event.Skip();
+        return;
+    }
+
+    int row = ctrl->GetId() - ID_ROW_TEXT_BASE;
+    if (row < 0 || static_cast<size_t>(row) >= m_lngFile.languages.size()) {
+        event.Skip();
+        return;
+    }
+
+    wxMenu menu;
+    const std::string& langCode = m_lngFile.languages[row].code;
+    long wordStart = 0;
+    long wordEnd = 0;
+    std::string cleanWord;
+    std::vector<std::string> suggestions;
+
+    if (m_spellCheckEnabled && m_spellChecker.HasDictionary(langCode)) {
+        const wxString text = ctrl->GetValue();
+        long caretPos = ctrl->GetInsertionPoint();
+        if (SpellChecker::FindWordAtPosition(text, caretPos, wordStart, wordEnd, cleanWord)) {
+            if (!m_spellChecker.CheckWord(cleanWord, langCode)) {
+                suggestions = m_spellChecker.Suggest(cleanWord, langCode, 6);
+                if (!suggestions.empty()) {
+                    for (size_t i = 0; i < suggestions.size(); ++i) {
+                        menu.Append(ID_SPELL_SUGGEST_BASE + static_cast<int>(i),
+                                    wxString::FromUTF8(suggestions[i]));
+                    }
+                } else {
+                    auto* item = menu.Append(wxID_ANY, "(No spelling suggestions)");
+                    item->Enable(false);
+                }
+                menu.AppendSeparator();
+            }
+        }
+    }
+
+    menu.Append(wxID_CUT, "Cu&t");
+    menu.Append(wxID_COPY, "&Copy");
+    menu.Append(wxID_PASTE, "&Paste");
+    menu.AppendSeparator();
+    menu.Append(wxID_SELECTALL, "Select &All");
+
+    menu.Bind(wxEVT_MENU, [this, ctrl, row, wordStart, wordEnd, suggestions](wxCommandEvent& cmdEvt) {
+        const int id = cmdEvt.GetId();
+        if (id >= ID_SPELL_SUGGEST_BASE &&
+            static_cast<size_t>(id - ID_SPELL_SUGGEST_BASE) < suggestions.size()) {
+            const wxString replacement = wxString::FromUTF8(suggestions[id - ID_SPELL_SUGGEST_BASE]);
+            ctrl->Replace(wordStart, wordEnd, replacement);
+            m_isModified = true;
+            ApplySpellCheckToRow(static_cast<size_t>(row));
+        } else if (id == wxID_CUT) {
+            ctrl->Cut();
+        } else if (id == wxID_COPY) {
+            ctrl->Copy();
+        } else if (id == wxID_PASTE) {
+            ctrl->Paste();
+        } else if (id == wxID_SELECTALL) {
+            ctrl->SelectAll();
+        }
+    });
+
+    ctrl->PopupMenu(&menu);
 }
 
 void MainFrame::OnToggleUpdClicked(wxCommandEvent& /*event*/) {
     m_isModified = true;
 }
 
+size_t MainFrame::FindEnglishLanguageIndex() const {
+    for (size_t i = 0; i < m_lngFile.languages.size(); ++i) {
+        if (m_lngFile.languages[i].code == "en" || m_lngFile.languages[i].id == 1) {
+            return i;
+        }
+    }
+    return m_lngFile.languages.size() > 1 ? 1 : 0;
+}
+
+void MainFrame::OnGoogleTranslateClicked(wxCommandEvent& event) {
+    int row = event.GetId() - ID_ROW_GT_BASE;
+    if (row < 0 || static_cast<size_t>(row) >= m_langRows.size()) {
+        return;
+    }
+
+    const size_t engIdx = FindEnglishLanguageIndex();
+    if (engIdx >= m_langRows.size()) {
+        return;
+    }
+
+    wxString engWx = m_langRows[engIdx].textCtrl->GetValue();
+    if (engWx.IsEmpty()) {
+        wxMessageBox("English source text is empty.", "Google Translate", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+
+    std::string targetCode;
+    if (static_cast<size_t>(row) < m_lngFile.languages.size()) {
+        targetCode = m_lngFile.languages[row].code;
+    } else {
+        return;
+    }
+
+    std::string engText = std::string(engWx.ToUTF8().data());
+    std::string url = FarLngParser::BuildGoogleTranslateUrl(engText, targetCode, "en");
+    if (!wxLaunchDefaultBrowser(wxString::FromUTF8(url))) {
+        wxMessageBox("Failed to launch default web browser.", "Google Translate", wxICON_ERROR | wxOK, this);
+    }
+}
+
 void MainFrame::OnCopyEnglishClicked(wxCommandEvent& event) {
     int row = event.GetId() - ID_ROW_COPY_BASE;
-    if (row >= 0 && static_cast<size_t>(row) < m_langRows.size() && m_langRows.size() > 1) {
-        wxString eng = m_langRows[1].textCtrl->GetValue();
+    const size_t engIdx = FindEnglishLanguageIndex();
+    if (row >= 0 && static_cast<size_t>(row) < m_langRows.size() && engIdx < m_langRows.size()) {
+        wxString eng = m_langRows[engIdx].textCtrl->GetValue();
         m_langRows[row].textCtrl->SetValue(eng);
         m_langRows[row].btnUpd->SetValue(true);
         m_isModified = true;
@@ -666,6 +906,39 @@ void MainFrame::OnCheckIntegrity(wxCommandEvent& /*event*/) {
         wxMessageBox(wxString::Format("Warning: %zu blocks do not match the expected %zu languages.", violations, expected),
             "Integrity Warning", wxICON_WARNING | wxOK, this);
     }
+}
+
+void MainFrame::OnToggleSpellCheck(wxCommandEvent& event) {
+    m_spellCheckEnabled = event.IsChecked();
+    if (m_spellCheckEnabled && !m_spellChecker.IsAvailable()) {
+        m_spellCheckEnabled = false;
+        if (auto* mb = GetMenuBar()) {
+            mb->Check(ID_TOGGLE_SPELLCHECK, false);
+        }
+        wxMessageBox(
+            "Local spell checking is not compiled in this build.\n"
+            "Install libenchant-2-dev (and Hunspell dictionaries) and rebuild with CMake.",
+            "Spell Check Unavailable", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
+    RunSpellCheckAllRows();
+}
+
+void MainFrame::OnShowSpellDictionaries(wxCommandEvent& /*event*/) {
+    wxString msg = wxString::Format("Backend: %s\n\n", m_spellChecker.BackendName());
+    if (!m_lngFile.languages.empty()) {
+        const auto summary = m_spellChecker.GetActiveLanguageSummary(m_lngFile.languages);
+        for (const auto& line : summary) {
+            msg += wxString::FromUTF8("  • " + line + "\n");
+        }
+    } else {
+        msg += "Load a Far2l .lng/lang.inc file to inspect active language dictionaries.\n";
+    }
+    msg += "\nUbuntu/Debian dictionary packages:\n"
+           "  sudo apt install libenchant-2-dev hunspell-en-us hunspell-ru \\\n"
+           "    hunspell-cs hunspell-de-de hunspell-hu hunspell-pl \\\n"
+           "    hunspell-es hunspell-uk hunspell-be";
+    wxMessageBox(msg, "Active Spell Check Dictionaries", wxICON_INFORMATION | wxOK, this);
 }
 
 void MainFrame::OnStatistics(wxCommandEvent& /*event*/) {

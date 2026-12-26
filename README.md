@@ -8,29 +8,33 @@ A native Linux desktop localization editor designed for Far2l's fixed-sequence l
 - **`upd:` Tag Management**: Rapidly filter, mark, and clear `upd:` tags for incomplete translations.
 - **Hotkey Accelerator Verification**: Detects missing or conflicting `&X` accelerator keys across dialog elements.
 - **Integrity Validation**: Verifies that every block has exactly sequential translations matching the header's `#id:N` definitions.
+- **Google Translate Option**: Per-row `Google` button launches `translate.google.com` with cleaned English source text (stripping `&` hotkey markers).
+- **Local Spell Checking (Enchant)**: Optional live spell checking via `libenchant-2` (supports Hunspell, Aspell, Nuspell backends). Automatically activates installed system dictionaries per language row, highlights typos with red wavy/special underline (wxWidgets 3.1.3+) or red underline/tint (wxWidgets 3.0), and provides right-click spelling suggestions.
 
 ## Prerequisites
 
 ### Ubuntu / Debian / Linux Mint:
 ```bash
 sudo apt update
-sudo apt install build-essential cmake libwxgtk3.2-dev
+sudo apt install build-essential cmake libwxgtk3.2-dev libenchant-2-dev \
+  hunspell-en-us hunspell-ru hunspell-cs hunspell-de-de hunspell-hu \
+  hunspell-pl hunspell-es hunspell-uk hunspell-be
 # or on older releases: libwxgtk3.0-gtk3-dev
 ```
 
 ### Arch Linux / Manjaro:
 ```bash
-sudo pacman -S base-devel cmake wxwidgets-gtk3
+sudo pacman -S base-devel cmake wxwidgets-gtk3 enchant hunspell
 ```
 
 ### Fedora / RHEL:
 ```bash
-sudo dnf install gcc-c++ cmake wxGTK3-devel
+sudo dnf install gcc-c++ cmake wxGTK3-devel enchant2-devel hunspell
 ```
 
 ### macOS (Homebrew):
 ```bash
-brew install cmake wxwidgets
+brew install cmake wxwidgets enchant
 ```
 
 ## Building

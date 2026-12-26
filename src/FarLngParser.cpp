@@ -1,7 +1,8 @@
 #include "FarLngParser.h"
 #include <fstream>
 #include <sstream>
-#include <regex>
+#include <iomanip>
+#include <algorithm>
 #include <cctype>
 
 namespace Far2lLng {
@@ -22,6 +23,71 @@ std::optional<char> FarLngParser::ExtractHotkey(std::string_view text) {
         }
     }
     return std::nullopt;
+}
+
+std::string FarLngParser::StripHotkeys(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '&') {
+            if (i + 1 < text.size() && text[i + 1] == '&') {
+                result.push_back('&');
+                ++i;
+            }
+            continue;
+        }
+        result.push_back(text[i]);
+    }
+    return result;
+}
+
+std::string FarLngParser::UrlEncode(std::string_view value) {
+    std::ostringstream escaped;
+    escaped.fill('0');
+    escaped << std::hex << std::uppercase;
+
+    for (unsigned char c : value) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            escaped << static_cast<char>(c);
+        } else {
+            escaped << '%' << std::setw(2) << static_cast<unsigned int>(c);
+        }
+    }
+
+    return escaped.str();
+}
+
+std::string FarLngParser::DetectLanguageCode(std::string_view langName) {
+    if (langName == "Russian") return "ru";
+    if (langName == "English") return "en";
+    if (langName == "Czech") return "cs";
+    if (langName == "German") return "de";
+    if (langName == "Hungarian") return "hu";
+    if (langName == "Polish") return "pl";
+    if (langName == "Spanish") return "es";
+    if (langName == "Ukrainian") return "uk";
+    if (langName == "Belarusian") return "be";
+    if (langName == "French") return "fr";
+    if (langName == "Italian") return "it";
+    if (langName == "Slovak") return "sk";
+
+    std::string code(langName.substr(0, 2));
+    std::transform(code.begin(), code.end(), code.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return code;
+}
+
+std::string FarLngParser::BuildGoogleTranslateUrl(
+    std::string_view sourceText,
+    std::string_view targetLangCode,
+    std::string_view sourceLangCode
+) {
+    std::string cleanText = StripHotkeys(sourceText);
+    return "https://translate.google.com/?sl=" + UrlEncode(sourceLangCode)
+        + "&tl=" + UrlEncode(targetLangCode)
+        + "&text=" + UrlEncode(cleanText)
+        + "&op=translate";
 }
 
 std::string FarLngParser::UnescapeQuotes(std::string_view s) {
@@ -182,10 +248,7 @@ bool FarLngParser::ParseFromString(std::string_view content, FarLngFile& outLng,
                 id = std::stoi(trimmed.substr(4));
             } catch (...) {}
 
-            std::string code = langName.substr(0, 2);
-            std::transform(code.begin(), code.end(), code.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            std::string code = DetectLanguageCode(langName);
 
             outLng.languages.push_back({id, fileName, langName, desc, code});
         }

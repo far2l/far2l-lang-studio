@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FarLngData.h"
+#include "SpellChecker.h"
 #include <wx/wx.h>
 #include <wx/splitter.h>
 #include <wx/treectrl.h>
@@ -10,6 +11,7 @@
 #include <wx/textctrl.h>
 #include <wx/tglbtn.h>
 #include <wx/scrolwin.h>
+#include <wx/timer.h>
 #include <vector>
 #include <memory>
 
@@ -18,9 +20,11 @@ namespace Far2lLng {
 struct LangRowControls {
     wxStaticText* labelId = nullptr;
     wxStaticText* labelName = nullptr;
+    wxStaticText* labelDict = nullptr;
     wxStaticText* labelHotkey = nullptr;
     wxToggleButton* btnUpd = nullptr;
     wxTextCtrl* textCtrl = nullptr;
+    wxButton* btnGoogleTranslate = nullptr;
     wxButton* btnCopyEnglish = nullptr;
 };
 
@@ -41,6 +45,9 @@ private:
     void UpdateTreeCtrl();
     void DisplaySelectedKey(size_t blockIndex);
     void SaveCurrentKeyValues();
+    size_t FindEnglishLanguageIndex() const;
+    void RunSpellCheckAllRows();
+    void ApplySpellCheckToRow(size_t rowIndex);
 
     // Event handlers
     void OnOpenFile(wxCommandEvent& event);
@@ -65,13 +72,19 @@ private:
 
     void OnCheckHotkeys(wxCommandEvent& event);
     void OnCheckIntegrity(wxCommandEvent& event);
+    void OnToggleSpellCheck(wxCommandEvent& event);
+    void OnShowSpellDictionaries(wxCommandEvent& event);
     void OnStatistics(wxCommandEvent& event);
     void OnAbout(wxCommandEvent& event);
 
     void OnTreeItemSelected(wxTreeEvent& event);
     void OnListItemSelected(wxListEvent& event);
     void OnTranslationTextChange(wxCommandEvent& event);
+    void OnTranslationTextEnter(wxCommandEvent& event);
+    void OnTranslationContextMenu(wxContextMenuEvent& event);
+    void OnSpellTimer(wxTimerEvent& event);
     void OnToggleUpdClicked(wxCommandEvent& event);
+    void OnGoogleTranslateClicked(wxCommandEvent& event);
     void OnCopyEnglishClicked(wxCommandEvent& event);
 
     // Data
@@ -88,6 +101,13 @@ private:
     wxString m_searchTerm;
     bool m_searchInValues = false;
     wxString m_selectedPrefixGroup;
+
+    SpellChecker m_spellChecker;
+    bool m_spellCheckEnabled = true;
+    bool m_isApplyingStyle = false;
+    wxTimer m_spellTimer;
+    wxColour m_defaultTextFg;
+    wxColour m_defaultTextBg;
 
     // GUI Controls
     wxSplitterWindow* m_mainSplitter = nullptr;
@@ -137,10 +157,15 @@ enum {
     ID_LIST_CTRL,
     ID_CHECK_HOTKEYS,
     ID_CHECK_INTEGRITY,
+    ID_TOGGLE_SPELLCHECK,
+    ID_SPELL_DICTIONARIES,
+    ID_SPELL_TIMER,
     ID_STATISTICS,
     ID_ROW_UPD_BASE = wxID_HIGHEST + 100,
     ID_ROW_COPY_BASE = wxID_HIGHEST + 200,
     ID_ROW_TEXT_BASE = wxID_HIGHEST + 300,
+    ID_ROW_GT_BASE = wxID_HIGHEST + 400,
+    ID_SPELL_SUGGEST_BASE = wxID_HIGHEST + 500,
 };
 
 } // namespace Far2lLng
